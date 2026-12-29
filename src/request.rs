@@ -251,12 +251,15 @@ impl OssRequest {
 
     /// Build the uri part of real http request
     /// The returned string starts with "/"
+    ///
+    /// Each segment of the object key is URL encoded in the same way as [`Self::build_canonical_uri`],
+    /// otherwise characters like `+` are interpreted differently by the server and the signature does not match.
     pub(crate) fn build_request_uri(&self) -> String {
         if self.object_key.is_empty() {
             return "/".to_string();
         }
 
-        let s = self.object_key.split("/").collect::<Vec<_>>().join("/");
+        let s = self.object_key.split("/").map(|s| urlencoding::encode(s)).collect::<Vec<_>>().join("/");
         format!("/{}", s)
     }
 
@@ -375,5 +378,38 @@ impl OssRequest {
             region,
             hex::encode(&canonical_request_hash)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OssRequest;
+
+    #[test]
+    fn test_build_request_uri_encodes_object_key() {
+        let cases = [
+            ("", "/"),
+            ("docs/a.txt", "/docs/a.txt"),
+            ("docs/a+b.txt", "/docs/a%2Bb.txt"),
+            ("docs/a b.txt", "/docs/a%20b.txt"),
+            ("docs/a%2Bb.txt", "/docs/a%252Bb.txt"),
+            ("docs/a?b#c.txt", "/docs/a%3Fb%23c.txt"),
+            ("文档/", "/%E6%96%87%E6%A1%A3/"),
+        ];
+
+        for (key, expected) in cases {
+            let request = OssRequest::new().bucket("examplebucket").object(key);
+            assert_eq!(expected, request.build_request_uri());
+            // The signed path and the path actually sent must be the same
+            assert_eq!(format!("/examplebucket{}", expected), request.build_canonical_uri());
+        }
+    }
+
+    #[test]
+    fn test_request_uri_is_not_encoded_twice_by_reqwest() {
+        let request = OssRequest::new().bucket("examplebucket").object("文档/a+b c.txt");
+        let url = format!("https://examplebucket.oss-cn-beijing.aliyuncs.com{}", request.build_request_uri());
+        let url = reqwest::Url::parse(&url).unwrap();
+        assert_eq!("/%E6%96%87%E6%A1%A3/a%2Bb%20c.txt", url.path());
     }
 }
