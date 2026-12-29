@@ -124,7 +124,8 @@ pub struct UploadPartCopyRequest {
     /// The upload id returned from InitiateMultipartUpload
     pub upload_id: String,
 
-    /// The object key **without** bucket part because UploadPartCopy can copy objects in the same bucket only. e.g. `path/to/sub-path/obj_key.zip`.
+    /// The original, unencoded object key **without** bucket part because UploadPartCopy can copy objects in the same bucket only. e.g. `path/to/sub-path/obj_key.zip`.
+    /// It is URL-encoded automatically when building the `x-oss-copy-source` header.
     pub source_object_key: String,
 }
 
@@ -730,7 +731,11 @@ pub(crate) fn build_upload_part_copy_request(
         .add_query("uploadId", upload_id)
         .add_query("partNumber", part_number.to_string());
 
-    let mut copy_source = format!("/{}/{}", bucket_name, source_object_key);
+    let mut copy_source = format!(
+        "/{}/{}",
+        bucket_name,
+        urlencoding::encode(&source_object_key)
+    );
     if let Some(opt) = options {
         if let Some(v) = &opt.source_object_version_id {
             copy_source = format!("{}?versionId={}", copy_source, v);
@@ -881,7 +886,42 @@ pub(crate) fn build_list_parts_request(bucket_name: &str, object_key: &str, uplo
 
 #[cfg(test)]
 mod test_multipart_common {
-    use super::ListMultipartUploadsResult;
+    use super::{
+        build_upload_part_copy_request, ListMultipartUploadsResult, UploadPartCopyOptions,
+        UploadPartCopyRequest,
+    };
+
+    #[test]
+    fn test_upload_part_copy_encodes_source_object_key() {
+        let cases = [
+            ("docs/source.txt", "/examplebucket/docs%2Fsource.txt"),
+            (
+                "文档/a+b c?.txt",
+                "/examplebucket/%E6%96%87%E6%A1%A3%2Fa%2Bb%20c%3F.txt",
+            ),
+            (
+                "docs/%E4%B8%AD.txt",
+                "/examplebucket/docs%2F%25E4%25B8%25AD.txt",
+            ),
+        ];
+
+        for (source_key, expected) in cases {
+            let data = UploadPartCopyRequest::new(1, "upload-id", source_key);
+            let request = build_upload_part_copy_request("examplebucket", "dest.txt", data, &None).unwrap();
+            assert_eq!(Some(&expected.to_string()), request.headers.get("x-oss-copy-source"));
+        }
+
+        let data = UploadPartCopyRequest::new(1, "upload-id", "docs/source.txt");
+        let options = UploadPartCopyOptions {
+            source_object_version_id: Some("version-id".to_string()),
+            ..Default::default()
+        };
+        let request = build_upload_part_copy_request("examplebucket", "dest.txt", data, &Some(options)).unwrap();
+        assert_eq!(
+            Some(&"/examplebucket/docs%2Fsource.txt?versionId=version-id".to_string()),
+            request.headers.get("x-oss-copy-source")
+        );
+    }
 
     #[test]
     fn test_list_multipart_uploads_result() {
